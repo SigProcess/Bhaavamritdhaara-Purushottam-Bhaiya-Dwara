@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { PlaybackRequestId } from '../domain/contracts'
+import type { PlaybackRequestId, VideoId } from '../domain/contracts'
 import { canonicalCatalogFixture } from '../test-support/fixtures/catalogs'
 import { YouTubeIframeExternalMediaService } from './youtubeIframeExternalMediaService'
 
@@ -14,16 +14,19 @@ interface CapturedOptions {
 }
 
 const installs: Array<{ target: HTMLElement; options: CapturedOptions }> = []
+const players: FakeYouTubePlayer[] = []
 
 class FakeYouTubePlayer {
   readonly iframe = document.createElement('iframe')
   readonly playVideo = vi.fn()
+  readonly loadVideoById = vi.fn()
   readonly seekTo = vi.fn()
   readonly destroy = vi.fn()
   currentTime = 19
 
   constructor(target: HTMLElement, readonly options: CapturedOptions) {
     installs.push({ target, options })
+    players.push(this)
     queueMicrotask(() => options.events.onReady())
   }
 
@@ -38,6 +41,7 @@ class FakeYouTubePlayer {
 
 function installApi(): void {
   installs.length = 0
+  players.length = 0
   window.YT = {
     Player: FakeYouTubePlayer as never,
     PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 },
@@ -54,6 +58,7 @@ class EarlyStateYouTubePlayer extends FakeYouTubePlayer {
 
 function installEarlyStateApi(): void {
   installs.length = 0
+  players.length = 0
   window.YT = {
     Player: EarlyStateYouTubePlayer as never,
     PlayerState: { ENDED: 0, PLAYING: 1, PAUSED: 2 },
@@ -142,6 +147,60 @@ describe('YouTubeIframeExternalMediaService', () => {
     expect(installs[0].options.playerVars).not.toHaveProperty('muted')
     expect(handle.startsAutomatically).toBe(false)
     vi.restoreAllMocks()
+  })
+
+  /**
+   * Auto-advance loads the next video into the player that just finished.
+   * `loadVideoById` also starts it, which is the point: that player's media
+   * element already carries the user's gesture, so no second tap is needed.
+   */
+  it('continues inside the running player and keeps the continued request retryable', async () => {
+    installApi()
+    const service = new YouTubeIframeExternalMediaService(canonicalCatalogFixture)
+    const playlist = canonicalCatalogFixture.collectionPlaylists[0]
+    const [video, next] = playlist.videos!
+    const handle = await service.prepare({
+      requestId: 'playback-first' as PlaybackRequestId,
+      playlistId: playlist.id,
+      videoId: video.id,
+    }, document.createElement('div'))
+
+    const continued = handle.continueWith!({
+      requestId: 'playback-second' as PlaybackRequestId,
+      playlistId: playlist.id,
+      videoId: next.id,
+    })
+
+    expect(continued).toBe(true)
+    expect(players[0].loadVideoById).toHaveBeenCalledWith(next.sourceVideoId)
+    // The same player carried on: no second embed was installed.
+    expect(installs).toHaveLength(1)
+    expect(handle.selectedVideoId).toBe(next.id)
+    expect(handle.requestId).toBe('playback-second')
+
+    // A retry of the continued request rebuilds that video, not the first one.
+    const retried = await service.retry('playback-second' as PlaybackRequestId)
+    expect(installs).toHaveLength(2)
+    expect(installs[1].options.videoId).toBe(next.sourceVideoId)
+    expect(retried.selectedVideoId).toBe(next.id)
+  })
+
+  it('declines to continue with a video outside the playlist', async () => {
+    installApi()
+    const service = new YouTubeIframeExternalMediaService(canonicalCatalogFixture)
+    const playlist = canonicalCatalogFixture.collectionPlaylists[0]
+    const handle = await service.prepare({
+      requestId: 'playback-only' as PlaybackRequestId,
+      playlistId: playlist.id,
+      videoId: playlist.videos![0].id,
+    }, document.createElement('div'))
+
+    expect(handle.continueWith!({
+      requestId: 'playback-elsewhere' as PlaybackRequestId,
+      playlistId: playlist.id,
+      videoId: 'video:not-in-this-playlist' as VideoId,
+    })).toBe(false)
+    expect(handle.selectedVideoId).toBe(playlist.videos![0].id)
   })
 
   it('replays a state observed before the subscriber attaches', async () => {

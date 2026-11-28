@@ -197,9 +197,15 @@ describe('the shipped public/embed.html', () => {
   })
 
   it('accepts a closed command set and nothing else', () => {
-    expect(page).toContain(
-      "if (type !== 'hello' && type !== 'play' && type !== 'pause' && type !== 'seek') return",
-    )
+    const guard = page.match(/if \([^)]*type !== '[^']+'[^)]*\) return/)
+    expect(guard).not.toBeNull()
+    const accepted = [...guard![0].matchAll(/type !== '([^']+)'/g)].map(([, type]) => type)
+    expect(accepted).toEqual(['hello', 'play', 'pause', 'seek', 'load'])
+  })
+
+  it('validates a swapped video id before loading it', () => {
+    expect(page).toContain('!VIDEO_ID_PATTERN.test(next)')
+    expect(page).toContain('player.loadVideoById(next)')
   })
 
   it('never turns a message into code or into markup', () => {

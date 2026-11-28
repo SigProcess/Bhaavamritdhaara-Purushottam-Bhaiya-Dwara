@@ -157,16 +157,43 @@ export class FakePlayerHandle implements PlayerHandle {
   readonly seekCalls: number[] = []
   readonly fullscreenCalls: undefined[] = []
   readonly disposeCalls: undefined[] = []
+  readonly continueCalls: PlaybackRequest[] = []
   private readonly listeners = new Set<(state: ExternalMediaPlayerState) => void>()
+  private currentRequestId: PlaybackRequestId
+  private currentVideoId: PlaybackRequest['videoId']
 
   constructor(
-    readonly requestId: PlaybackRequestId,
+    requestId: PlaybackRequestId,
     readonly playlistId: PlaybackRequest['playlistId'],
-    readonly selectedVideoId?: PlaybackRequest['videoId'],
+    selectedVideoId?: PlaybackRequest['videoId'],
     readonly startsAutomatically: boolean = true,
     private positionSeconds = 0,
     private fullscreenAvailable = true,
-  ) {}
+    /** False reproduces a player that cannot swap videos in place. */
+    private readonly continuationSupported = true,
+    private readonly onContinue?: (request: PlaybackRequest) => void,
+  ) {
+    this.currentRequestId = requestId
+    this.currentVideoId = selectedVideoId
+  }
+
+  get requestId(): PlaybackRequestId {
+    return this.currentRequestId
+  }
+
+  get selectedVideoId(): PlaybackRequest['videoId'] {
+    return this.currentVideoId
+  }
+
+  continueWith(request: PlaybackRequest): boolean {
+    if (!this.continuationSupported || request.videoId === undefined) return false
+    this.continueCalls.push(structuredClone(request))
+    this.onContinue?.(request)
+    this.currentRequestId = request.requestId
+    this.currentVideoId = request.videoId
+    this.positionSeconds = 0
+    return true
+  }
 
   play(): void {
     this.playCalls.push(undefined)
@@ -219,7 +246,10 @@ export class FakeExternalMediaService implements ExternalMediaService {
   private nextFailure: string | undefined
   private stalled = false
 
-  constructor(private readonly startsAutomatically = true) {}
+  constructor(
+    private readonly startsAutomatically = true,
+    private readonly continuationSupported = true,
+  ) {}
 
   failNextRequest(errorCode: string): void {
     this.nextFailure = errorCode
@@ -268,6 +298,11 @@ export class FakeExternalMediaService implements ExternalMediaService {
       request.playlistId,
       request.videoId,
       this.startsAutomatically,
+      0,
+      true,
+      this.continuationSupported,
+      // A continued request has to be retryable the same way a prepared one is.
+      (continued) => this.requests.set(continued.requestId, continued),
     )
     this.handles.push(handle)
     return handle

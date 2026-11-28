@@ -55,6 +55,18 @@ function reducePlayer(state: PlayerState, action: PlayerAction): PlayerState {
   return playerReducer(state, action) ?? state
 }
 
+/** The next video in canonical playlist order, or undefined at the end. */
+function videoAfter(
+  playlist: PlaylistRecord,
+  videoId: VideoId | undefined,
+): VideoId | undefined {
+  if (videoId === undefined) return undefined
+  const videos = playlist.videos ?? []
+  const position = videos.findIndex(({ id }) => id === videoId)
+  if (position < 0) return undefined
+  return videos[position + 1]?.id
+}
+
 function createRegistryState(
   catalog: Catalog,
   playlist: PlaylistRecord,
@@ -103,6 +115,13 @@ export default function VideoPlayer({
   const mountRef = useRef<HTMLDivElement>(null)
   const surfaceRef = useRef<HTMLDivElement>(null)
   const handleRef = useRef<PlayerHandle | undefined>(undefined)
+  // Read from inside player callbacks, which must not re-subscribe whenever the
+  // playlist prop changes identity.
+  const playlistRef = useRef(playlist)
+  const advanceRef = useRef<
+    { readonly handle: PlayerHandle; readonly videoId: VideoId } | undefined
+  >(undefined)
+  const [advanceToken, setAdvanceToken] = useState(0)
   const activeRequestRef = useRef<PlaybackRequest | undefined>(undefined)
   const preparedRequestIdsRef = useRef(new Set<PlaybackRequestId>())
   const unsubscribeRef = useRef<(() => void) | undefined>(undefined)
@@ -134,6 +153,8 @@ export default function VideoPlayer({
 
   useEffect(() => {
     disposeMedia()
+    playlistRef.current = playlist
+    advanceRef.current = undefined
     activeRequestRef.current = undefined
     preparedRequestIdsRef.current.clear()
     const nextRegistry = createRegistryState(catalog, playlist, registryRef.current.network)
@@ -224,6 +245,17 @@ export default function VideoPlayer({
         applyRegistryAction({ type: 'request-succeeded', requestId: handle.requestId })
       }
       if (mediaState === 'paused' || mediaState === 'ended') savePosition(handle)
+      if (mediaState === 'ended') {
+        const followingVideoId = videoAfter(playlistRef.current, handle.selectedVideoId)
+        if (followingVideoId !== undefined) {
+          // Advancing touches the reducer, the registry and possibly the
+          // service, so it is handed to an effect rather than run inside a
+          // player callback.
+          advanceRef.current = { handle, videoId: followingVideoId }
+          setAdvanceToken((value) => value + 1)
+          return
+        }
+      }
       dispatch({
         type: 'set-playback-state',
         playlistId: handle.playlistId,
@@ -333,6 +365,50 @@ export default function VideoPlayer({
     if (state.mode !== 'playlist-embed' || activeRequestRef.current) return
     beginPlayback()
   }, [beginPlayback, state.mode])
+
+  /**
+   * Plays the next video once one finishes, the way a YouTube playlist does.
+   *
+   * Continuing inside the running player is preferred over building a new one,
+   * because on WebKit the gesture that started the finished video belongs to
+   * that player's media element and carries over to the next video loaded into
+   * it. A new embed would be back to waiting for a tap. Where the handle cannot
+   * continue, a fresh player is prepared and the platform's usual rules apply.
+   */
+  useEffect(() => {
+    const pending = advanceRef.current
+    if (!pending) return
+    advanceRef.current = undefined
+    if (pending.handle !== handleRef.current) return
+
+    const request: PlaybackRequest = {
+      requestId: nextPlaybackRequestId(),
+      playlistId: playlist.id,
+      videoId: pending.videoId,
+    }
+    dispatch({ type: 'select-video', playlistId: playlist.id, videoId: pending.videoId })
+
+    if (pending.handle.continueWith?.(request) !== true) {
+      void executeRequest(request, false)
+      return
+    }
+
+    activeRequestRef.current = request
+    preparedRequestIdsRef.current.add(request.requestId)
+    applyRegistryAction({
+      type: 'request-started',
+      requestId: request.requestId,
+      kind: 'playback',
+      targetId: pending.videoId,
+    })
+    dispatch({
+      type: 'set-playback-state',
+      playlistId: playlist.id,
+      videoId: pending.videoId,
+      playbackState: 'loading',
+    })
+    startDeadline(request)
+  }, [advanceToken, applyRegistryAction, executeRequest, playlist.id, startDeadline])
 
   const retryPlayback = useCallback(() => {
     const request = activeRequestRef.current

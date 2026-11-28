@@ -8,6 +8,7 @@ import type {
   PlayerHandle,
   PlaylistRecord,
   Unsubscribe,
+  VideoId,
 } from '../domain/contracts'
 import { detectBrowserPlatform } from './browser/browserAdapters'
 
@@ -111,10 +112,21 @@ interface YouTubePlayerEvent {
 
 interface YouTubePlayerInstance {
   playVideo(): void
+  loadVideoById(videoId: string): void
   getCurrentTime(): number
   seekTo(seconds: number, allowSeekAhead: boolean): void
   getIframe(): HTMLIFrameElement
   destroy(): void
+}
+
+/**
+ * What a live player needs from the service to continue with another video:
+ * the catalog-to-YouTube id translation it never performs itself, and a way to
+ * record the adopted request so a later retry can rebuild the right video.
+ */
+interface PlaylistContinuation {
+  resolveSourceVideoId(videoId: VideoId): string | undefined
+  register(request: PlaybackRequest): void
 }
 
 interface YouTubePlayerOptions {
@@ -240,22 +252,49 @@ function findPlaylist(catalog: Catalog, request: PlaybackRequest): PlaylistRecor
 }
 
 class YouTubePlayerHandle implements PlayerHandle {
-  readonly selectedVideoId
   private readonly listeners = new Set<(state: ExternalMediaPlayerState) => void>()
   private lastState: ExternalMediaPlayerState | undefined
+  private currentRequestId: PlaybackRequestId
+  private currentVideoId: PlaybackRequest['videoId']
 
   constructor(
-    readonly requestId: PlaybackRequestId,
+    requestId: PlaybackRequestId,
     readonly playlistId: PlaybackRequest['playlistId'],
     selectedVideoId: PlaybackRequest['videoId'],
     readonly startsAutomatically: boolean,
     private readonly player: YouTubePlayerInstance,
+    private readonly continuation: PlaylistContinuation,
   ) {
-    this.selectedVideoId = selectedVideoId
+    this.currentRequestId = requestId
+    this.currentVideoId = selectedVideoId
+  }
+
+  get requestId(): PlaybackRequestId {
+    return this.currentRequestId
+  }
+
+  get selectedVideoId(): PlaybackRequest['videoId'] {
+    return this.currentVideoId
   }
 
   play(): void {
     this.player.playVideo()
+  }
+
+  /**
+   * `loadVideoById` both loads and starts, which is the point: this player has
+   * already played, so its media element carries the user's gesture and the
+   * next video does not need a new one.
+   */
+  continueWith(request: PlaybackRequest): boolean {
+    if (request.videoId === undefined) return false
+    const sourceVideoId = this.continuation.resolveSourceVideoId(request.videoId)
+    if (sourceVideoId === undefined) return false
+    this.continuation.register(request)
+    this.currentRequestId = request.requestId
+    this.currentVideoId = request.videoId
+    this.player.loadVideoById(sourceVideoId)
+    return true
   }
 
   getCurrentTime(): number {
@@ -308,7 +347,6 @@ class YouTubePlayerHandle implements PlayerHandle {
  * and on every state change, and this handle answers from the last report.
  */
 class EmbedHostPlayerHandle implements PlayerHandle {
-  readonly selectedVideoId
   /**
    * Always false. The host page creates its player paused and unmuted, because WebKit starts
    * audible media only from a gesture on the media itself. The point of the nested page is that
@@ -319,19 +357,34 @@ class EmbedHostPlayerHandle implements PlayerHandle {
   private lastState: ExternalMediaPlayerState | undefined
   private positionSeconds = 0
   private disposed = false
+  private currentRequestId: PlaybackRequestId
+  private currentVideoId: PlaybackRequest['videoId']
 
   constructor(
-    readonly requestId: PlaybackRequestId,
+    requestId: PlaybackRequestId,
     readonly playlistId: PlaybackRequest['playlistId'],
     selectedVideoId: PlaybackRequest['videoId'],
     private readonly iframe: HTMLIFrameElement,
     private readonly detach: () => void,
+    private readonly continuation: PlaylistContinuation,
   ) {
-    this.selectedVideoId = selectedVideoId
+    this.currentRequestId = requestId
+    this.currentVideoId = selectedVideoId
+  }
+
+  get requestId(): PlaybackRequestId {
+    return this.currentRequestId
+  }
+
+  get selectedVideoId(): PlaybackRequest['videoId'] {
+    return this.currentVideoId
   }
 
   private command(
-    message: { readonly type: 'play' | 'pause' } | { readonly type: 'seek'; readonly positionSeconds: number },
+    message:
+      | { readonly type: 'play' | 'pause' }
+      | { readonly type: 'seek'; readonly positionSeconds: number }
+      | { readonly type: 'load'; readonly sourceVideoId: string },
   ): void {
     this.iframe.contentWindow?.postMessage(
       { source: EMBED_HOST_MESSAGE_SOURCE, ...message },
@@ -341,6 +394,25 @@ class EmbedHostPlayerHandle implements PlayerHandle {
 
   play(): void {
     this.command({ type: 'play' })
+  }
+
+  /**
+   * The host page swaps the video inside its own player, so the element that
+   * the user already tapped keeps playing and no second tap is needed.
+   */
+  continueWith(request: PlaybackRequest): boolean {
+    if (this.disposed || request.videoId === undefined) return false
+    const sourceVideoId = this.continuation.resolveSourceVideoId(request.videoId)
+    // The id crosses an origin boundary, so it is checked here as well as on
+    // the host page. An id this channel cannot carry declines the continuation
+    // and leaves the caller to prepare a player the ordinary way.
+    if (!isSupportedYouTubeVideoId(sourceVideoId)) return false
+    this.continuation.register(request)
+    this.currentRequestId = request.requestId
+    this.currentVideoId = request.videoId
+    this.positionSeconds = 0
+    this.command({ type: 'load', sourceVideoId })
+    return true
   }
 
   getCurrentTime(): number {
@@ -401,6 +473,7 @@ function prepareEmbedHostPlayer(
   request: PlaybackRequest,
   target: HTMLElement,
   sourceVideoId: string,
+  continuation: PlaylistContinuation,
 ): Promise<PlayerHandle> {
   const source = embedHostUrl(sourceVideoId)
   target.replaceChildren()
@@ -453,6 +526,7 @@ function prepareEmbedHostPlayer(
           request.videoId,
           iframe,
           detach,
+          continuation,
         )
         if (stateBeforeReady !== undefined) handle.emit(stateBeforeReady)
         resolve(handle)
@@ -524,11 +598,19 @@ export class YouTubeIframeExternalMediaService implements ExternalMediaService {
 
     this.requests.set(request.requestId, { request, target })
 
+    const continuation: PlaylistContinuation = {
+      resolveSourceVideoId: (videoId) =>
+        playlist.videos?.find(({ id }) => id === videoId)?.sourceVideoId,
+      register: (continued) => {
+        this.requests.set(continued.requestId, { request: continued, target })
+      },
+    }
+
     // A runtime without an origin YouTube can resolve plays through the HTTPS host page instead
     // of embedding YouTube itself. Only an explicit single-video request takes that route; the
     // playlist fallback and every http(s) runtime keep the direct embed below, untouched.
     if (video !== undefined && requiresEmbedHost()) {
-      return prepareEmbedHostPlayer(request, target, video.sourceVideoId)
+      return prepareEmbedHostPlayer(request, target, video.sourceVideoId, continuation)
     }
 
     const api = await loadYouTubeApi()
@@ -561,6 +643,7 @@ export class YouTubeIframeExternalMediaService implements ExternalMediaService {
               request.videoId,
               autostarts,
               player,
+              continuation,
             )
             ready = true
             if (stateBeforeReady !== undefined) handle.emit(stateBeforeReady)

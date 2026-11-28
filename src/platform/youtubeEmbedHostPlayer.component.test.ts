@@ -185,6 +185,62 @@ describe('nested host-page playback on a custom-scheme origin', () => {
     expect(handle.getCurrentTime()).toBe(0)
   })
 
+  /**
+   * Auto-advance asks the host page to swap the video inside the player the user
+   * already tapped, rather than framing the page again, so the gesture that
+   * WebKit requires is not needed a second time.
+   */
+  it('swaps the video inside the host page and adopts the continued request', async () => {
+    runOnCapacitorOrigin()
+    const second = 'dQw4w9WgXcQ'
+    const base = catalogWithRealVideoId()
+    const [playlist, ...otherPlaylists] = base.collectionPlaylists
+    const [first, next, ...rest] = playlist.videos!
+    const catalog: Catalog = {
+      ...base,
+      collectionPlaylists: [
+        { ...playlist, videos: [first, { ...next, sourceVideoId: second }, ...rest] },
+        ...otherPlaylists,
+      ],
+    }
+    const { handle, host, iframe } = await prepareThroughHost({ catalog })
+    host.posted.mockClear()
+
+    const continued = handle.continueWith!({
+      requestId: 'playback-next' as PlaybackRequestId,
+      playlistId: playlist.id,
+      videoId: next.id,
+    })
+
+    expect(continued).toBe(true)
+    expect(host.posted.mock.calls.map(([message]) => message)).toEqual([
+      { source: 'bhaavamrit-embed-host', type: 'load', sourceVideoId: second },
+    ])
+    expect(host.posted.mock.calls[0][1]).toBe(EMBED_ORIGIN)
+    // The same frame keeps playing, and the handle now answers for the new video.
+    expect(iframe.src).toBe(`${EMBED_ORIGIN}/embed.html?v=${REAL_VIDEO_ID}`)
+    expect(handle.selectedVideoId).toBe(next.id)
+    expect(handle.requestId).toBe('playback-next')
+    expect(handle.getCurrentTime()).toBe(0)
+  })
+
+  it('declines to continue with a video the channel cannot carry', async () => {
+    runOnCapacitorOrigin()
+    const catalog = catalogWithRealVideoId()
+    const playlist = catalog.collectionPlaylists[0]
+    const { handle, host } = await prepareThroughHost({ catalog })
+    host.posted.mockClear()
+
+    // The fixture's second video keeps its readable placeholder id.
+    expect(handle.continueWith!({
+      requestId: 'playback-next' as PlaybackRequestId,
+      playlistId: playlist.id,
+      videoId: playlist.videos![1].id,
+    })).toBe(false)
+    expect(host.posted).not.toHaveBeenCalled()
+    expect(handle.selectedVideoId).toBe(playlist.videos![0].id)
+  })
+
   it('pauses, unhooks the channel, and removes the frame when disposed', async () => {
     runOnCapacitorOrigin()
     const { handle, host, target } = await prepareThroughHost()

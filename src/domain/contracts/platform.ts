@@ -84,6 +84,17 @@ export interface PlayerHandle {
    * so muting to win autoplay is not an option.
    */
   readonly startsAutomatically: boolean
+  /**
+   * Continues with the next video inside the player that is already running,
+   * rather than building a new one, and adopts the supplied request as its own.
+   *
+   * This is what lets a playlist advance by itself on WebKit. The gesture that
+   * started the previous video belongs to that player's media element, so a
+   * video loaded into the same element inherits permission to play, while a
+   * freshly created embed would be back to waiting for a tap. Returns false
+   * when this handle cannot continue, and the caller prepares a new player.
+   */
+  continueWith?(request: PlaybackRequest): boolean
   play(): void
   getCurrentTime(): number
   seekTo(positionSeconds: number): void

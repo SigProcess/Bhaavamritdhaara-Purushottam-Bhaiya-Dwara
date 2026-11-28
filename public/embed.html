@@ -168,6 +168,17 @@
       if (typeof seconds !== 'number' || !isFinite(seconds) || seconds < 0) return
       player.seekTo(seconds, true)
       reportTime()
+      return
+    }
+    if (type === 'load') {
+      // Swapping the video inside this player keeps the element the user
+      // already tapped, which is what lets the next one start by itself. The id
+      // is checked the same way as the one from the query string, because it
+      // arrives from the same untrusted channel as every other command.
+      var next = payload.sourceVideoId
+      if (typeof next !== 'string' || !VIDEO_ID_PATTERN.test(next)) return
+      player.loadVideoById(next)
+      reportTime()
     }
   }
 
@@ -183,7 +194,13 @@
     if (data === null || typeof data !== 'object') return
     if (data.source !== HOST_SOURCE) return
     var type = data.type
-    if (type !== 'hello' && type !== 'play' && type !== 'pause' && type !== 'seek') return
+    if (
+      type !== 'hello' &&
+      type !== 'play' &&
+      type !== 'pause' &&
+      type !== 'seek' &&
+      type !== 'load'
+    ) return
 
     if (hostWindow === null) {
       hostWindow = event.source

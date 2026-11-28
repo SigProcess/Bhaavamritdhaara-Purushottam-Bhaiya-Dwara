@@ -82,6 +82,108 @@ describe('VideoPlayer', () => {
   })
 
   /**
+   * A playlist is expected to keep going on its own. The continuation happens
+   * inside the player that just finished, because on WebKit that player's media
+   * element holds the gesture which permits audible playback, and a new embed
+   * would be back to waiting for a tap.
+   */
+  it('continues with the next video in the running player when one ends', async () => {
+    vi.useFakeTimers()
+    const media = new FakeExternalMediaService()
+    render(
+      <VideoPlayer
+        catalog={canonicalCatalogFixture}
+        playlist={recordedPlaylist}
+        onClose={vi.fn()}
+        mediaService={media}
+      />,
+    )
+    fireEvent.click(screen.getByRole('option', { name: /हिन्दी प्रवचन/ }))
+    await vi.advanceTimersByTimeAsync(0)
+    media.handles[0].emit('playing')
+    await vi.advanceTimersByTimeAsync(0)
+
+    media.handles[0].emit('ended')
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(media.handles[0].continueCalls[0]).toMatchObject({
+      playlistId: recordedPlaylist.id,
+      videoId: recordedPlaylist.videos![1].id,
+    })
+    // No second player: the first one carried on with the next video.
+    expect(media.prepareCalls).toHaveLength(1)
+    expect(media.handles).toHaveLength(1)
+    expect(media.handles[0].disposeCalls).toHaveLength(0)
+    expect(screen.getByRole('option', { name: /English Discourse/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('Starting English Discourse…')
+
+    media.handles[0].emit('playing')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByRole('status')).toHaveTextContent('Playing English Discourse.')
+  })
+
+  it('prepares a new player for the next video when the running one cannot continue', async () => {
+    vi.useFakeTimers()
+    const media = new FakeExternalMediaService(true, false)
+    render(
+      <VideoPlayer
+        catalog={canonicalCatalogFixture}
+        playlist={recordedPlaylist}
+        onClose={vi.fn()}
+        mediaService={media}
+      />,
+    )
+    fireEvent.click(screen.getByRole('option', { name: /हिन्दी प्रवचन/ }))
+    await vi.advanceTimersByTimeAsync(0)
+    media.handles[0].emit('playing')
+    await vi.advanceTimersByTimeAsync(0)
+
+    media.handles[0].emit('ended')
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(media.prepareCalls[1]).toMatchObject({
+      playlistId: recordedPlaylist.id,
+      videoId: recordedPlaylist.videos![1].id,
+    })
+    expect(media.handles).toHaveLength(2)
+    expect(media.handles[1].playCalls).toHaveLength(1)
+    media.handles[1].emit('playing')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByRole('status')).toHaveTextContent('Playing English Discourse.')
+  })
+
+  it('stops at the end of the playlist instead of restarting it', async () => {
+    vi.useFakeTimers()
+    const media = new FakeExternalMediaService()
+    render(
+      <VideoPlayer
+        catalog={canonicalCatalogFixture}
+        playlist={recordedPlaylist}
+        onClose={vi.fn()}
+        mediaService={media}
+      />,
+    )
+    fireEvent.click(screen.getByRole('option', { name: /English Discourse/ }))
+    await vi.advanceTimersByTimeAsync(0)
+    media.handles[0].emit('playing')
+    await vi.advanceTimersByTimeAsync(0)
+
+    media.handles[0].emit('ended')
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(media.handles[0].continueCalls).toHaveLength(0)
+    expect(media.prepareCalls).toHaveLength(1)
+    expect(screen.getByRole('option', { name: /English Discourse/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent('Playing')
+  })
+
+  /**
    * The deadline exists to catch a player that never arrives, not to punish a
    * player that is simply waiting for a tap. A ready player therefore stays on
    * screen, because YouTube's own play button inside the iframe is the only
