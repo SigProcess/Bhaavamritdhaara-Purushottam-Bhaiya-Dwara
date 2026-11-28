@@ -22,5 +22,14 @@
     "pages": 152,
     "cover": "/book-swarn-kalash-cover.jpeg",
     "pdf": "/swarn-kalash.pdf"
+  },
+  {
+    "id": "mere-sathi",
+    "title": "मेरे साथी",
+    "subtitle": "आनन्द पुष्प",
+    "author": "आनन्दघन (विश्लेषण: पुरुषोत्तम शर्मा)",
+    "pages": 62,
+    "cover": "/book-mere-sathi-cover.jpeg",
+    "pdf": "/mere-sathi.pdf"
   }
 ]
