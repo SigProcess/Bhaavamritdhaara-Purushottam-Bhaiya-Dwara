@@ -1,6 +1,7 @@
 {
   "previouslyDistributedReleaseIds": [
-    "1.0"
+    "1.0",
+    "1.1"
   ],
   "iosRelease": {
     "project": "ios/App/App.xcodeproj",

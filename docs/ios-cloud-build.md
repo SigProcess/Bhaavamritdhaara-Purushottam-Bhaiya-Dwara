@@ -46,6 +46,10 @@ The job creates and deletes its own temporary keychain, installs and removes the
 
 App Store Connect rejects a duplicate build number, so raise `CURRENT_PROJECT_VERSION` in `ios/App/App.xcodeproj/project.pbxproj` before each upload, or pass the `build_number` input, which rewrites it before the readiness gate runs.
 
+If Apple has closed the current version to new builds, a new build number alone
+won't help. Raise `MARKETING_VERSION` in both the Debug and Release settings and
+record the previous release in `config/release-validation.json`.
+
 ## References
 
 - [GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
